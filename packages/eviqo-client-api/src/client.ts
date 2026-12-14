@@ -349,7 +349,8 @@ export class EviqoWebsocketConnection extends EventEmitter {
       0x49,
       0x01,
       undefined,
-      `SELECT DEVICE ${deviceId}`
+      `SELECT DEVICE ${deviceId}`,
+      true // sent every few seconds by the rotation: keep it out of the info log
     );
   }
 
@@ -621,6 +622,7 @@ export class EviqoWebsocketConnection extends EventEmitter {
    * @param byte3 - Third header byte
    * @param byte4 - Fourth header byte (auto-increment if undefined)
    * @param description - Description for logging
+   * @param quiet - Log the send at debug instead of info (for high-frequency messages)
    */
   async sendMessage(
     payload: Record<string, unknown> | string | null = null,
@@ -628,7 +630,8 @@ export class EviqoWebsocketConnection extends EventEmitter {
     byte2 = 0x00,
     byte3 = 0x00,
     byte4: number | undefined = undefined,
-    description = ''
+    description = '',
+    quiet = false
   ): Promise<void> {
     if (this.ws === null) {
       logger.error('Error sending, websocket not created');
@@ -643,7 +646,12 @@ export class EviqoWebsocketConnection extends EventEmitter {
       }
 
       const message = createBinaryMessage(payload, byte1, byte2, byte3, actualByte4);
-      logger.info(`SENDING ${description} [byte4=${actualByte4}, counter=${this.messageCounter}]`);
+      const sendLog = `SENDING ${description} [byte4=${actualByte4}, counter=${this.messageCounter}]`;
+      if (quiet) {
+        logger.debug(sendLog);
+      } else {
+        logger.info(sendLog);
+      }
       logger.debug(`Outbound hex: ${message.toString('hex')}`);
       this.ws.send(message);
     } catch (error) {
