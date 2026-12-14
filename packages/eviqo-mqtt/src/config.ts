@@ -35,6 +35,12 @@ export interface GatewayConfig {
    * publishes every update.
    */
   publishMinInterval: number;
+  /**
+   * On each rotation tick also request the selected device's page and publish
+   * its current values, so changes missed while another device was selected
+   * (e.g. the end of a charging session) are corrected within one rotation.
+   */
+  rotateRefreshPage: boolean;
 }
 
 /**
@@ -111,6 +117,7 @@ export function loadConfig(): GatewayConfig {
     wsReconnectInterval: parseInt(process.env.EVIQO_WS_RECONNECT_INTERVAL || '86400000', 10), // 24 hours default
     deviceRotateInterval: parseInt(process.env.EVIQO_ROTATE_INTERVAL || '3000', 10),
     publishMinInterval: parseInt(process.env.EVIQO_PUBLISH_MIN_INTERVAL || '5000', 10),
+    rotateRefreshPage: (process.env.EVIQO_ROTATE_REFRESH_PAGE || 'true').toLowerCase() !== 'false',
   };
 
   // Validate required configuration

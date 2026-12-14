@@ -90,6 +90,7 @@ npx eviqo-mqtt
 | `EVIQO_TOPIC_PREFIX` | `eviqo` | MQTT topic prefix for state |
 | `EVIQO_POLL_INTERVAL` | `30000` | Polling interval in milliseconds |
 | `EVIQO_ROTATE_INTERVAL` | `3000` | With 2+ chargers, ms between re-selecting each charger. The Eviqo cloud streams live updates for only one charger at a time, so without this all but one stay frozen. `0` disables |
+| `EVIQO_ROTATE_REFRESH_PAGE` | `true` | With rotation, also fetch each charger's current values every pass, so a change that arrived while the other charger was selected (e.g. the end of a charge) is not missed |
 | `EVIQO_PUBLISH_MIN_INTERVAL` | `5000` | Minimum ms between published changes of the same sensor (unchanged values are never re-published). `0` publishes every update |
 | `LOG_LEVEL` | `info` | Logging level (debug/info/warn/error) |
 
