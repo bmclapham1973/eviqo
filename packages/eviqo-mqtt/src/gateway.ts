@@ -16,6 +16,7 @@ import {
   DeviceDocs,
 } from 'eviqo-client-api';
 import { GatewayConfig } from './config';
+import { PublishThrottle } from './publish-throttle';
 import {
   publishDeviceDiscovery,
   removeDeviceDiscovery,
@@ -80,10 +81,18 @@ export class EviqoMqttGateway extends EventEmitter {
   private static readonly PENDING_STATE_TIMEOUT = 5000;
   // Track when the Eviqo websocket connection was established (for periodic reconnection)
   private lastEviqoConnectTime: number = 0;
+  // The cloud streams live updates for one device at a time; with 2+ devices
+  // we re-select them in turn (see startRotation)
+  private rotationTimer: NodeJS.Timeout | null = null;
+  private rotationIndex = 0;
+  // Drops repeated/rapid sensor publishes so a streaming charger does not flood
+  // MQTT and the Home Assistant database
+  private throttle: PublishThrottle;
 
   constructor(config: GatewayConfig) {
     super();
     this.config = config;
+    this.throttle = new PublishThrottle(config.publishMinInterval);
 
     // Set log level
     const logLevelMap: Record<string, LogLevel> = {
@@ -122,6 +131,7 @@ export class EviqoMqttGateway extends EventEmitter {
 
       // Start monitoring loop
       this.monitorLoop();
+      this.startRotation();
     } catch (error) {
       logger.error(`Failed to start gateway: ${error}`);
       this.setState('error');
@@ -140,6 +150,7 @@ export class EviqoMqttGateway extends EventEmitter {
   async stop(): Promise<void> {
     logger.info('Stopping gateway...');
     this.shutdownRequested = true;
+    this.stopRotation();
 
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
@@ -429,6 +440,64 @@ export class EviqoMqttGateway extends EventEmitter {
   }
 
   /**
+   * Rotate which device the cloud streams live updates for.
+   *
+   * The cloud pushes live widget updates for only the most recently selected
+   * device, so with two or more chargers all but the last one selected at
+   * startup would sit frozen at their startup readings. Re-selecting each
+   * device in turn gives every charger fresh readings. Selecting does not
+   * affect commands (they carry their own device ID). Disabled with
+   * deviceRotateInterval = 0 or when there is only one device.
+   */
+  private startRotation(): void {
+    this.stopRotation();
+
+    const interval = this.config.deviceRotateInterval;
+    const ids = this.devices
+      .map((d) => d.deviceId)
+      .filter((id): id is number => id !== undefined);
+    if (interval <= 0 || ids.length < 2) return;
+
+    logger.info(
+      `Rotating live updates across ${ids.length} devices every ${interval} ms`
+    );
+
+    this.rotationTimer = setInterval(() => {
+      const client = this.eviqoClient;
+      if (!client || !client.isConnected()) return;
+
+      const id = ids[this.rotationIndex % ids.length];
+      this.rotationIndex++;
+      client.selectDevice(id).catch((error) => {
+        logger.warn(`Failed to select device ${id}: ${error}`);
+      });
+
+      this.flushThrottled();
+    }, interval);
+  }
+
+  /**
+   * Stop rotating the live-update stream between devices
+   */
+  private stopRotation(): void {
+    if (this.rotationTimer) {
+      clearInterval(this.rotationTimer);
+      this.rotationTimer = null;
+    }
+  }
+
+  /**
+   * Publish values the throttle held back once they are old enough, so the
+   * last reading of a burst is not lost when the stream moves to another device.
+   */
+  private flushThrottled(): void {
+    if (!this.mqttClient || !this.mqttClient.connected) return;
+    for (const { topic, value } of this.throttle.drainPending()) {
+      this.mqttClient.publish(topic, value, { retain: true });
+    }
+  }
+
+  /**
    * Schedule a reconnection attempt with exponential backoff
    * @param delay - Optional delay override in ms (for immediate reconnect use 0)
    */
@@ -448,6 +517,7 @@ export class EviqoMqttGateway extends EventEmitter {
     }
 
     // Clean up old connection
+    this.stopRotation();
     if (this.eviqoClient) {
       this.eviqoClient.removeAllListeners();
       this.eviqoClient.disconnect();
@@ -479,6 +549,7 @@ export class EviqoMqttGateway extends EventEmitter {
         this.isReconnecting = false;
         this.reconnectAttempts = 0; // Reset backoff on success
         this.monitorLoop();
+        this.startRotation();
       } catch (error) {
         logger.error(`Reconnection failed: ${error}`);
         this.isReconnecting = false;
@@ -525,6 +596,17 @@ export class EviqoMqttGateway extends EventEmitter {
     // Use topic_id from CONTROLLABLE_WIDGETS if available, otherwise use getTopicId
     const sensorId = controlSettings?.topic_id || getTopicId(widgetName);
     const topic = `${this.config.topicPrefix}/${deviceId}/${sensorId}/state`;
+
+    // Throttle plain sensor readings. Status drives the charging switch logic
+    // and controllable widgets (current limit) must reflect changes at once,
+    // so both always go through.
+    if (
+      widgetName !== 'Status' &&
+      !controlSettings &&
+      !this.throttle.shouldPublish(topic, publishValue)
+    ) {
+      return;
+    }
 
     logger.debug(`Publishing: ${topic} = ${publishValue} (retain=${retain})`);
 

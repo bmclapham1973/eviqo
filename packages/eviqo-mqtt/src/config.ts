@@ -23,6 +23,18 @@ export interface GatewayConfig {
   logLevel: 'debug' | 'info' | 'warn' | 'error';
   /** Interval in ms to force websocket reconnection (default: 24 hours). Set to 0 to disable. */
   wsReconnectInterval: number;
+  /**
+   * The Eviqo cloud streams live updates for only ONE charger at a time (the
+   * most recently selected). With two or more chargers the gateway re-selects
+   * them in turn every this many ms so each gets fresh readings. 0 disables.
+   */
+  deviceRotateInterval: number;
+  /**
+   * Minimum ms between published changes of the same sensor topic (see
+   * PublishThrottle). Repeats of an unchanged value are always dropped. 0
+   * publishes every update.
+   */
+  publishMinInterval: number;
 }
 
 /**
@@ -97,6 +109,8 @@ export function loadConfig(): GatewayConfig {
     pollInterval: parseInt(process.env.EVIQO_POLL_INTERVAL || '30000', 10),
     logLevel: (process.env.EVIQO_LOG_LEVEL as GatewayConfig['logLevel']) || 'info',
     wsReconnectInterval: parseInt(process.env.EVIQO_WS_RECONNECT_INTERVAL || '86400000', 10), // 24 hours default
+    deviceRotateInterval: parseInt(process.env.EVIQO_ROTATE_INTERVAL || '3000', 10),
+    publishMinInterval: parseInt(process.env.EVIQO_PUBLISH_MIN_INTERVAL || '5000', 10),
   };
 
   // Validate required configuration
