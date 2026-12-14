@@ -1,6 +1,6 @@
 # Home Assistant Add-on Configuration
 name: Eviqo MQTT (fork)
-version: "1.2.1-fork.5"
+version: "1.2.1-fork.6"
 slug: eviqo-mqtt
 description: >-
   Bridges Eviqo EV charger data to MQTT with Home Assistant auto-discovery.
