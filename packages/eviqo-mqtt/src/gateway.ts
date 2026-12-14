@@ -80,6 +80,9 @@ export class EviqoMqttGateway extends EventEmitter {
   private static readonly PENDING_STATE_TIMEOUT = 5000;
   // Track when the Eviqo websocket connection was established (for periodic reconnection)
   private lastEviqoConnectTime: number = 0;
+  // EXPERIMENT: widget update counters per device, per widget name
+  private updateCounts: Map<string, Map<string, number>> = new Map();
+  private lastWidgetValue: Map<string, Map<string, string>> = new Map();
 
   constructor(config: GatewayConfig) {
     super();
@@ -122,6 +125,11 @@ export class EviqoMqttGateway extends EventEmitter {
 
       // Start monitoring loop
       this.monitorLoop();
+
+      // EXPERIMENT (debug build): probe how the cloud routes live updates
+      if (process.env.EVIQO_EXPERIMENT === '1') {
+        void this.runExperiment();
+      }
     } catch (error) {
       logger.error(`Failed to start gateway: ${error}`);
       this.setState('error');
@@ -568,6 +576,16 @@ export class EviqoMqttGateway extends EventEmitter {
    * Handle widget update from Eviqo
    */
   private async handleWidgetUpdate(update: WidgetUpdate): Promise<void> {
+    // EXPERIMENT: count updates per device/widget
+    const dev = String(update.deviceId);
+    const name = update.widgetStream.name;
+    const counts = this.updateCounts.get(dev) ?? new Map<string, number>();
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+    this.updateCounts.set(dev, counts);
+    const lastVals = this.lastWidgetValue.get(dev) ?? new Map<string, string>();
+    lastVals.set(name, update.widgetValue);
+    this.lastWidgetValue.set(dev, lastVals);
+
     this.publishWidgetValue(
       update.deviceId,
       update.widgetStream.name,
@@ -576,6 +594,97 @@ export class EviqoMqttGateway extends EventEmitter {
 
     // Emit event for external handlers
     this.emit('widgetUpdate', update);
+  }
+
+  /**
+   * EXPERIMENT (debug build only, enabled by EVIQO_EXPERIMENT=1).
+   *
+   * Question: which devices does the cloud push live updates for, and does
+   * re-selecting a device at runtime move the stream? Runs a scripted series
+   * of phases and logs per-device update counts for each, all at INFO with an
+   * "EXPERIMENT" prefix. Only sends SELECT DEVICE / PAGE REQUEST messages; the
+   * monitor loop consumes replies. Does not change any charger setting.
+   */
+  private async runExperiment(): Promise<void> {
+    const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+    const ids = this.devices
+      .map((d) => d.deviceId)
+      .filter((id): id is number => id !== undefined);
+    if (ids.length < 2) {
+      logger.info('EXPERIMENT skipped: needs at least 2 devices');
+      return;
+    }
+    const [a, b] = ids; // a = first found, b = last selected at startup
+    const client = (): EviqoWebsocketConnection | null => this.eviqoClient;
+
+    const snapshot = (): Map<string, number> => {
+      const out = new Map<string, number>();
+      for (const [dev, counts] of this.updateCounts) {
+        let total = 0;
+        for (const n of counts.values()) total += n;
+        out.set(dev, total);
+      }
+      return out;
+    };
+    const describe = (before: Map<string, number>): string =>
+      ids
+        .map((id) => {
+          const key = String(id);
+          const n = (snapshot().get(key) ?? 0) - (before.get(key) ?? 0);
+          const lv = this.lastWidgetValue.get(key);
+          const pw = lv?.get('Power');
+          const am = lv?.get('Amperage');
+          const sd = lv?.get('Session duration');
+          return `${key}: ${n} updates (last Power=${pw ?? '-'} Amperage=${am ?? '-'} Session=${sd ?? '-'})`;
+        })
+        .join(' | ');
+    const phase = async (
+      label: string,
+      ms: number,
+      action?: () => Promise<void>
+    ): Promise<void> => {
+      const before = snapshot();
+      logger.info(`EXPERIMENT [${label}] start (${ms / 1000}s)`);
+      if (action) await action();
+      await sleep(ms);
+      logger.info(`EXPERIMENT [${label}] result: ${describe(before)}`);
+    };
+    const rotate = (everyMs: number, totalMs: number, withPage: boolean) =>
+      async (): Promise<void> => {
+        const end = Date.now() + totalMs;
+        let i = 0;
+        const tick = async (): Promise<void> => {
+          while (Date.now() < end) {
+            const id = ids[i % ids.length];
+            i++;
+            const c = client();
+            if (!c) return;
+            await c.selectDevice(id);
+            if (withPage) await c.requestDevicePage(id);
+            await sleep(everyMs);
+          }
+        };
+        void tick();
+      };
+
+    try {
+      logger.info(`EXPERIMENT starting: a=${a} b=${b} (b was selected last at startup)`);
+      await sleep(10000);
+      await phase('baseline: no action', 30000);
+      await phase(`select a=${a} only`, 30000, async () => client()?.selectDevice(a));
+      await phase(`select b=${b} only`, 20000, async () => client()?.selectDevice(b));
+      await phase(`select a=${a} + page`, 30000, async () => {
+        await client()?.selectDevice(a);
+        await client()?.requestDevicePage(a);
+      });
+      await phase('rotate every 5s (select only)', 60000, rotate(5000, 60000, false));
+      await phase('rotate every 5s (select + page)', 60000, rotate(5000, 60000, true));
+      await phase('rotate every 2s (select only)', 30000, rotate(2000, 30000, false));
+      await client()?.selectDevice(b);
+      logger.info('EXPERIMENT complete');
+    } catch (error) {
+      logger.error(`EXPERIMENT failed: ${error}`);
+    }
   }
 
   /**

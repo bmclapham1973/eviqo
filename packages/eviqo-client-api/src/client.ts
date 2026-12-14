@@ -335,6 +335,43 @@ export class EviqoWebsocketConnection extends EventEmitter {
   }
 
   /**
+   * Select a device (fire-and-forget DEVICE NUMBER message).
+   *
+   * Experimental: the cloud appears to push live widget updates only for the
+   * most recently selected device. The reply is not awaited; the monitor loop
+   * consumes it.
+   */
+  async selectDevice(deviceId: number | string): Promise<void> {
+    await this.sendMessage(
+      String(deviceId),
+      0x00,
+      0x49,
+      0x01,
+      undefined,
+      `SELECT DEVICE ${deviceId}`
+    );
+  }
+
+  /**
+   * Request a device's dashboard page (fire-and-forget DEVICE PAGE message).
+   * The reply is not awaited; the monitor loop consumes it.
+   */
+  async requestDevicePage(deviceId: number | string): Promise<void> {
+    await this.sendMessage(
+      {
+        pageId: '17948',
+        deviceId: String(deviceId),
+        dashboardPageId: null,
+      },
+      0x01,
+      0x04,
+      0x00,
+      undefined,
+      `PAGE REQUEST ${deviceId}`
+    );
+  }
+
+  /**
    * Get formatted timestamp
    *
    * @returns Timestamp in HH:MM:SS format
