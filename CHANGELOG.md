@@ -5,6 +5,7 @@
 ### Added
 - With two or more chargers, the gateway now re-selects each charger in turn (`EVIQO_ROTATE_INTERVAL`, default 3 s). The Eviqo cloud streams live updates for only the most recently selected device, so previously every charger except the last one found at startup stayed frozen at its startup readings (e.g. a charging charger showing 0 A / unplugged)
 - Sensor publishes are throttled (`EVIQO_PUBLISH_MIN_INTERVAL`, default 5 s): unchanged values are not re-published and rapid changes are coalesced, with the latest value always delivered. A charging charger streams about 2.5 updates a second, which otherwise floods MQTT and the Home Assistant database
+- With rotation, each pass also requests the device page and publishes its current values (`EVIQO_ROTATE_REFRESH_PAGE`, default on). The cloud does not replay updates sent while another charger is selected, so e.g. the end of a charging session could be missed and HA kept showing "charging"
 - The periodic device selection is logged at debug level, so the rotation does not add a log line every few seconds
 
 ### Fixed

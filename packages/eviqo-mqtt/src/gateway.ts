@@ -265,6 +265,13 @@ export class EviqoMqttGateway extends EventEmitter {
       this.handleWidgetUpdate(update);
     });
 
+    // Device page snapshots requested by the rotation (see startRotation)
+    this.eviqoClient.on('devicePage', (page: EviqoDevicePageModel) => {
+      if (this.devicePages.has(Number(page.id))) {
+        void this.publishInitialWidgetValues(page);
+      }
+    });
+
     // Set up command sent handler to update state immediately
     this.eviqoClient.on('commandSent', (command: { deviceId: string; pin: string; value: string }) => {
       this.handleCommandSent(command);
@@ -446,7 +453,11 @@ export class EviqoMqttGateway extends EventEmitter {
    * device, so with two or more chargers all but the last one selected at
    * startup would sit frozen at their startup readings. Re-selecting each
    * device in turn gives every charger fresh readings. Selecting does not
-   * affect commands (they carry their own device ID). Disabled with
+   * affect commands (they carry their own device ID). Live updates that arrive
+   * while another device is selected are never replayed (a charger would miss
+   * e.g. the end of a session), so each pass also requests the device page,
+   * whose reply is a snapshot of its current values (rotateRefreshPage).
+   * Disabled with
    * deviceRotateInterval = 0 or when there is only one device.
    */
   private startRotation(): void {
@@ -468,9 +479,12 @@ export class EviqoMqttGateway extends EventEmitter {
 
       const id = ids[this.rotationIndex % ids.length];
       this.rotationIndex++;
-      client.selectDevice(id).catch((error) => {
-        logger.warn(`Failed to select device ${id}: ${error}`);
-      });
+      client
+        .selectDevice(id)
+        .then(() => (this.config.rotateRefreshPage ? client.requestDevicePage(id) : undefined))
+        .catch((error) => {
+          logger.warn(`Failed to select/refresh device ${id}: ${error}`);
+        });
 
       this.flushThrottled();
     }, interval);

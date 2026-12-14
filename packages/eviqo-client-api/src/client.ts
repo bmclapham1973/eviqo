@@ -42,6 +42,13 @@ export const WS_URL = 'wss://app.eviqo.io/dashws';
  * await client.run();
  * ```
  */
+/** True when a parsed payload is a device page (dashboard) reply. */
+function isDevicePage(payload: unknown): boolean {
+  if (typeof payload !== 'object' || payload === null) return false;
+  const p = payload as { id?: unknown; dashboard?: { widgets?: unknown } };
+  return p.id !== undefined && Array.isArray(p.dashboard?.widgets);
+}
+
 export class EviqoWebsocketConnection extends EventEmitter {
   private url: string;
   private username: string | null;
@@ -355,6 +362,30 @@ export class EviqoWebsocketConnection extends EventEmitter {
   }
 
   /**
+   * Request a device's dashboard page (fire-and-forget DEVICE PAGE message).
+   *
+   * Live updates are only pushed for the selected device and an update that
+   * arrives while another device is selected is never replayed, so a charger
+   * can miss e.g. the end of a session. The page holds the device's current
+   * values; when its reply arrives it is emitted as a 'devicePage' event.
+   */
+  async requestDevicePage(deviceId: number | string): Promise<void> {
+    await this.sendMessage(
+      {
+        pageId: '17948',
+        deviceId: String(deviceId),
+        dashboardPageId: null,
+      },
+      0x01,
+      0x04,
+      0x00,
+      undefined,
+      `DEVICE PAGE ${deviceId}`,
+      true
+    );
+  }
+
+  /**
    * Get formatted timestamp
    *
    * @returns Timestamp in HH:MM:SS format
@@ -551,6 +582,14 @@ export class EviqoWebsocketConnection extends EventEmitter {
                   // attached (no gap where a message could be missed).
                   return;
                 }
+              }
+
+              // A device page reply that nobody is waiting for (requested by
+              // the gateway while it rotates between devices): hand it out as
+              // a snapshot of that device's current state. Startup requests
+              // (skipWidgetUpdates) consume the reply themselves.
+              if (!skipWidgetUpdates && isDevicePage(payload)) {
+                this.emit('devicePage', payload);
               }
 
               stopListening();

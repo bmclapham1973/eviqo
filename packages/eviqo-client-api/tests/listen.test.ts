@@ -145,3 +145,60 @@ describe('queryDevices() with a live update arriving mid-request', () => {
     expect(client.getDevices()[0].name).toBe('NORTHEVCHG');
   });
 });
+
+describe('devicePage snapshots from unsolicited page replies', () => {
+  const page = {
+    id: 25267,
+    name: 'NORTHEVCHG',
+    dashboard: { widgets: [] },
+  };
+
+  it('emits devicePage when a page reply arrives while listening normally', async () => {
+    const { client, ws } = makeClient();
+    const seen: unknown[] = [];
+    client.on('devicePage', (p) => seen.push(p));
+
+    const done = client.listen(1);
+    ws.emit('message', jsonReply(page));
+    await done;
+
+    expect(seen).toHaveLength(1);
+    expect((seen[0] as { id: number }).id).toBe(25267);
+  });
+
+  it('does not emit devicePage for a startup request (caller consumes the reply)', async () => {
+    const { client, ws } = makeClient();
+    const seen: unknown[] = [];
+    client.on('devicePage', (p) => seen.push(p));
+
+    const done = client.listen(1, true);
+    ws.emit('message', jsonReply(page));
+    const result = await done;
+
+    expect(seen).toHaveLength(0);
+    expect((result.payload as { id: number }).id).toBe(25267);
+  });
+
+  it('does not emit devicePage for widget updates or other replies', async () => {
+    const { client, ws } = makeClient();
+    const seen: unknown[] = [];
+    client.on('devicePage', (p) => seen.push(p));
+
+    let done = client.listen(1);
+    ws.emit('message', widgetUpdate('25267', '2', '11.28'));
+    await done;
+
+    done = client.listen(1);
+    ws.emit('message', jsonReply({ docs: [] }));
+    await done;
+
+    expect(seen).toHaveLength(0);
+  });
+
+  it('requestDevicePage() sends a DEVICE PAGE request for the given device', async () => {
+    const { client, ws } = makeClient();
+    await client.requestDevicePage(25175);
+    expect(ws.sent).toHaveLength(1);
+    expect(ws.sent[0].toString('utf8')).toContain('"deviceId":"25175"');
+  });
+});
