@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+- With two or more chargers, the gateway now re-selects each charger in turn (`EVIQO_ROTATE_INTERVAL`, default 3 s). The Eviqo cloud streams live updates for only the most recently selected device, so previously every charger except the last one found at startup stayed frozen at its startup readings (e.g. a charging charger showing 0 A / unplugged)
+- Sensor publishes are throttled (`EVIQO_PUBLISH_MIN_INTERVAL`, default 5 s): unchanged values are not re-published and rapid changes are coalesced, with the latest value always delivered. A charging charger streams about 2.5 updates a second, which otherwise floods MQTT and the Home Assistant database
+
 ### Fixed
 - Fixed startup failing while a charger is actively charging: live widget updates pushed by the cloud could arrive between a request and its reply and were mistaken for the reply ("Invalid device query response", "Cannot read properties of undefined (reading 'widgets')"). Request/response exchanges now skip widget updates (still dispatching them as `widgetUpdate` events) and keep waiting for the real reply
 - Fixed fatal crash when service outage returns invalid device query response without `docs` property

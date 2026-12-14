@@ -335,6 +335,25 @@ export class EviqoWebsocketConnection extends EventEmitter {
   }
 
   /**
+   * Select a device (fire-and-forget DEVICE NUMBER message).
+   *
+   * The cloud pushes live widget updates for only the most recently selected
+   * device, so with several devices call this in turn to get fresh readings
+   * for each. The reply is not awaited: the caller's listen loop consumes it
+   * (and skips it when it is not the reply being waited for).
+   */
+  async selectDevice(deviceId: number | string): Promise<void> {
+    await this.sendMessage(
+      String(deviceId),
+      0x00,
+      0x49,
+      0x01,
+      undefined,
+      `SELECT DEVICE ${deviceId}`
+    );
+  }
+
+  /**
    * Get formatted timestamp
    *
    * @returns Timestamp in HH:MM:SS format
