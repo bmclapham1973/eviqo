@@ -7,7 +7,6 @@
 # Detect if running as Home Assistant addon
 if bashio::supervisor.ping 2>/dev/null; then
     bashio::log.info "Detected Home Assistant Addon environment"
-    export EVIQO_EXPERIMENT=1  # debug build: run the update-routing experiment
     export RUNMODE="addon"
 
     # Get Eviqo credentials from addon config
