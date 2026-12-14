@@ -179,7 +179,8 @@ export class EviqoWebsocketConnection extends EventEmitter {
       // 15 seconds
       logger.debug('Issue keepalive');
       this.keepaliveTimer = new Date();
-      await this.sendMessage(null, 0x00, 0x06, 0x00, undefined, 'KEEPALIVE');
+      // Quiet: one every 15 s would otherwise fill the info-level log
+      await this.sendMessage(null, 0x00, 0x06, 0x00, undefined, 'KEEPALIVE', true);
       await this.listen();
     }
   }
