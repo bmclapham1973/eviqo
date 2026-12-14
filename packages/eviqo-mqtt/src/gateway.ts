@@ -21,6 +21,7 @@ import {
   publishDeviceDiscovery,
   removeDeviceDiscovery,
   CONTROLLABLE_WIDGETS,
+  getControlBounds,
   WIDGET_MAPPINGS,
   getTopicId,
 } from './ha-discovery';
@@ -47,6 +48,38 @@ const VALUE_TRANSFORMERS: Record<string, (value: string) => string> = {
 };
 
 /**
+ * Render an untrusted MQTT payload for a log line: JSON-quoted so control
+ * characters (newlines, NUL) cannot forge or break log lines, and truncated.
+ */
+function describePayload(payload: string): string {
+  const shown = payload.length > 64 ? `${payload.slice(0, 64)}...` : payload;
+  return JSON.stringify(shown);
+}
+
+/**
+ * True when a device page has the structure publishInitialWidgetValues walks
+ * (widgets -> modules -> displayDataStreams, each with a name and visualization).
+ */
+export function isWellFormedPage(page: EviqoDevicePageModel): boolean {
+  const widgets = page?.dashboard?.widgets;
+  if (!Array.isArray(widgets)) return false;
+  return widgets.every(
+    (widget) =>
+      Array.isArray(widget?.modules) &&
+      widget.modules.every(
+        (module) =>
+          Array.isArray(module?.displayDataStreams) &&
+          module.displayDataStreams.every(
+            (stream) =>
+              typeof stream?.name === 'string' &&
+              typeof stream?.visualization === 'object' &&
+              stream.visualization !== null
+          )
+      )
+  );
+}
+
+/**
  * Gateway state
  */
 export type GatewayState = 'disconnected' | 'connecting' | 'connected' | 'error';
@@ -66,8 +99,10 @@ export class EviqoMqttGateway extends EventEmitter {
   private isReconnecting = false;
   private reconnectAttempts = 0;
   // Map command topics to device/pin info for handling MQTT commands
-  private commandTopicMap: Map<string, { deviceId: string; pin: string }> =
-    new Map();
+  private commandTopicMap: Map<
+    string,
+    { deviceId: string; pin: string; min: number; max: number }
+  > = new Map();
   // Reverse map from deviceId:pin to state topic for updating state after commands
   private pinToStateTopicMap: Map<string, string> = new Map();
   // Track current status per device (0=unplugged, 1=plugged, 2=charging, 3=stopped)
@@ -267,9 +302,14 @@ export class EviqoMqttGateway extends EventEmitter {
 
     // Device page snapshots requested by the rotation (see startRotation)
     this.eviqoClient.on('devicePage', (page: EviqoDevicePageModel) => {
-      if (this.devicePages.has(Number(page.id))) {
-        void this.publishInitialWidgetValues(page);
+      if (!this.devicePages.has(Number(page.id))) return;
+      if (!isWellFormedPage(page)) {
+        logger.warn(`Ignoring malformed device page for device ${page.id}`);
+        return;
       }
+      this.publishInitialWidgetValues(page).catch((error) => {
+        logger.warn(`Failed to publish device page for device ${page.id}: ${error}`);
+      });
     });
 
     // Set up command sent handler to update state immediately
@@ -363,9 +403,12 @@ export class EviqoMqttGateway extends EventEmitter {
             const stateTopic = `${this.config.topicPrefix}/${device.id}/${entityId}/state`;
 
             // Store mapping for handling commands
+            const bounds = getControlBounds(device, controlSettings);
             this.commandTopicMap.set(commandTopic, {
               deviceId: String(device.id),
               pin: controlSettings.pin,
+              min: bounds.min,
+              max: bounds.max,
             });
 
             // Store reverse mapping for updating state after command sent
@@ -469,25 +512,32 @@ export class EviqoMqttGateway extends EventEmitter {
       .filter((id): id is number => id !== undefined);
     if (interval <= 0 || ids.length < 2) return;
 
+    const idleInterval = Math.max(interval, this.config.deviceRotateIdleInterval);
     logger.info(
-      `Rotating live updates across ${ids.length} devices every ${interval} ms`
+      `Rotating live updates across ${ids.length} devices every ${interval} ms while charging, ${idleInterval} ms otherwise`
     );
 
-    this.rotationTimer = setInterval(() => {
+    const tick = (): void => {
       const client = this.eviqoClient;
-      if (!client || !client.isConnected()) return;
+      if (client && client.isConnected()) {
+        const id = ids[this.rotationIndex % ids.length];
+        this.rotationIndex++;
+        client
+          .selectDevice(id)
+          .then(() => (this.config.rotateRefreshPage ? client.requestDevicePage(id) : undefined))
+          .catch((error) => {
+            logger.warn(`Failed to select/refresh device ${id}: ${error}`);
+          });
 
-      const id = ids[this.rotationIndex % ids.length];
-      this.rotationIndex++;
-      client
-        .selectDevice(id)
-        .then(() => (this.config.rotateRefreshPage ? client.requestDevicePage(id) : undefined))
-        .catch((error) => {
-          logger.warn(`Failed to select/refresh device ${id}: ${error}`);
-        });
+        this.flushThrottled();
+      }
 
-      this.flushThrottled();
-    }, interval);
+      // Only a charging charger changes quickly; otherwise rotate slowly to
+      // keep the request rate to the Eviqo cloud down
+      const charging = [...this.deviceStatus.values()].includes('2');
+      this.rotationTimer = setTimeout(tick, charging ? interval : idleInterval);
+    };
+    this.rotationTimer = setTimeout(tick, interval);
   }
 
   /**
@@ -495,7 +545,7 @@ export class EviqoMqttGateway extends EventEmitter {
    */
   private stopRotation(): void {
     if (this.rotationTimer) {
-      clearInterval(this.rotationTimer);
+      clearTimeout(this.rotationTimer);
       this.rotationTimer = null;
     }
   }
@@ -678,7 +728,7 @@ export class EviqoMqttGateway extends EventEmitter {
    * Handle incoming MQTT message (for commands)
    */
   private async handleMqttMessage(topic: string, message: string): Promise<void> {
-    logger.debug(`Received MQTT message on ${topic}: ${message}`);
+    logger.debug(`Received MQTT message on ${topic}: ${describePayload(message)}`);
 
     if (!this.eviqoClient) {
       logger.error('Cannot send command: Eviqo client not connected');
@@ -699,8 +749,20 @@ export class EviqoMqttGateway extends EventEmitter {
       return;
     }
 
-    const { deviceId, pin } = commandInfo;
-    const value = message.trim();
+    const { deviceId, pin, min, max } = commandInfo;
+    const raw = message.trim();
+
+    // Anything that can publish to the broker can reach this topic, not just
+    // the Home Assistant slider, so enforce the same rules here: a plain
+    // integer within the device's range. This also keeps NUL bytes (the
+    // field separator of the command format) out of the command.
+    if (!/^\d{1,3}$/.test(raw) || Number(raw) < min || Number(raw) > max) {
+      logger.warn(
+        `Rejected command on ${topic}: ${describePayload(message)} is not an integer from ${min} to ${max}`
+      );
+      return;
+    }
+    const value = String(Number(raw)); // canonical form, e.g. "032" -> "32"
 
     logger.info(
       `Sending command: device=${deviceId} pin=${pin} value=${value}`
@@ -781,7 +843,7 @@ export class EviqoMqttGateway extends EventEmitter {
           logger.warn(`Unknown status ${currentStatus} for device ${deviceId}`);
         }
       } else {
-        logger.warn(`Unknown charging command: ${command}`);
+        logger.warn(`Unknown charging command: ${describePayload(command)}`);
       }
     } catch (error) {
       logger.error(`Failed to send charging command: ${error}`);

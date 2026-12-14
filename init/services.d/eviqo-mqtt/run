@@ -66,6 +66,21 @@ bashio::log.info "Mode:       ${RUNMODE}"
 bashio::log.info "Node.js:    $(node --version)"
 bashio::log.info "========================================"
 
+# After a crash restart (see finish), back off 5 s per recent crash, at most
+# 60 s, so a persistent fault cannot hammer the Eviqo login. The count is
+# forgotten once the gateway has run for 10 minutes without crashing.
+CRASH_FILE=/tmp/eviqo-crash-count
+if [[ -f "${CRASH_FILE}" ]] && [[ -n "$(find "${CRASH_FILE}" -mmin +10 2>/dev/null)" ]]; then
+    rm -f "${CRASH_FILE}"
+fi
+if [[ -f "${CRASH_FILE}" ]]; then
+    crashes=$(cat "${CRASH_FILE}")
+    delay=$(( crashes * 5 ))
+    (( delay > 60 )) && delay=60
+    bashio::log.warning "Restarting after crash #${crashes}, waiting ${delay} s"
+    sleep "${delay}"
+fi
+
 # Change to application directory
 cd /app/eviqo-mqtt/packages/eviqo-mqtt || exit 1
 

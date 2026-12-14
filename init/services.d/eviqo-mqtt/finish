@@ -4,6 +4,16 @@
 # s6-overlay docs: https://github.com/just-containers/s6-overlay
 # ==============================================================================
 
+# Exit code 70: the gateway hit an unexpected error and exited on purpose so
+# it restarts clean. Let s6 restart the service (run backs off on repeats).
+if [[ "${1}" -eq 70 ]]; then
+  CRASH_FILE=/tmp/eviqo-crash-count
+  count=$(( $(cat "${CRASH_FILE}" 2>/dev/null || echo 0) + 1 ))
+  echo "${count}" > "${CRASH_FILE}"
+  bashio::log.warning "Gateway crashed (${count} recent), restarting..."
+  exit 0
+fi
+
 if [[ "${1}" -ne 0 ]] && [[ "${1}" -ne 256 ]]; then
   bashio::log.warning "A critical error was detected, shutting down container..."
   /run/s6/basedir/bin/halt

@@ -129,17 +129,18 @@ async function main(): Promise<void> {
   process.on('SIGINT', () => shutdown('SIGINT'));
   process.on('SIGTERM', () => shutdown('SIGTERM'));
 
-  // Handle uncaught exceptions and unhandled rejections to prevent crashes
-  process.on('uncaughtException', (error) => {
-    logger.error(`Uncaught exception: ${error}`);
-    logger.error('Stack trace:', error.stack);
-    // Don't exit - let the reconnection logic handle recovery
-  });
-
-  process.on('unhandledRejection', (reason, promise) => {
-    logger.error(`Unhandled rejection at ${promise}: ${reason}`);
-    // Don't exit - let the reconnection logic handle recovery
-  });
+  // After an uncaught exception the process state is undefined (Node docs), so
+  // do not carry on: exit with EX_SOFTWARE (70). The add-on's s6 finish script
+  // restarts the service for this code, with a growing delay, instead of
+  // stopping the container.
+  const crash = (what: string, detail: unknown): void => {
+    const text = detail instanceof Error ? (detail.stack ?? detail.message) : String(detail);
+    logger.error(`${what}: ${text}`);
+    logger.error('Exiting so the service restarts in a clean state');
+    process.exit(70);
+  };
+  process.on('uncaughtException', (error) => crash('Uncaught exception', error));
+  process.on('unhandledRejection', (reason) => crash('Unhandled rejection', reason));
 
   // Handle state changes
   gateway.on('stateChange', (state) => {

@@ -232,7 +232,9 @@ export class EviqoWebsocketConnection extends EventEmitter {
       0x02,
       0x00,
       0x03,
-      'LOGIN'
+      'LOGIN',
+      false,
+      true // carries the password hash, which the server accepts as the password
     );
 
     const { payload } = await this.listen(10, true);
@@ -278,7 +280,12 @@ export class EviqoWebsocketConnection extends EventEmitter {
 
     // Guard against invalid response during service outages
     if (!deviceResponse || !deviceResponse.docs || !Array.isArray(deviceResponse.docs)) {
-      logger.error(`Invalid device query response: ${JSON.stringify(deviceResponse)}`);
+      // Log the shape only: the reply can carry account details
+      const shape =
+        deviceResponse && typeof deviceResponse === 'object'
+          ? `keys=${Object.keys(deviceResponse).join(',')}`
+          : String(deviceResponse);
+      logger.error(`Invalid device query response: ${shape}`);
       throw new Error('Invalid device query response - docs property missing or not iterable');
     }
 
@@ -321,8 +328,14 @@ export class EviqoWebsocketConnection extends EventEmitter {
 
     // Expect one reply (live widget updates are dispatched, not mistaken for it)
     let result = await this.listen(10, true);
-    logger.debug(JSON.stringify(result.header));
-    logger.debug(JSON.stringify(result.payload));
+    // Shape only: the reply describes the device and its owner's account
+    logger.debug(
+      `Device number reply: ${JSON.stringify(result.header)}, payload ${
+        result.payload && typeof result.payload === 'object'
+          ? `keys=${Object.keys(result.payload).join(',')}`
+          : typeof result.payload
+      }`
+    );
 
     await this.sendMessage(
       {
@@ -627,6 +640,11 @@ export class EviqoWebsocketConnection extends EventEmitter {
    * @param value - Value string (e.g., "32" for 32 amps)
    */
   async sendCommand(deviceId: string, pin: string, value: string): Promise<void> {
+    // NUL separates the fields: a NUL inside one would inject extra fields
+    if ([deviceId, pin, value].some((part) => part.includes('\0'))) {
+      throw new Error('Command fields must not contain NUL characters');
+    }
+
     // Build payload: deviceId\0vw\0pin\0value
     const payload = `${deviceId}\0vw\0${pin}\0${value}`;
 
@@ -662,6 +680,7 @@ export class EviqoWebsocketConnection extends EventEmitter {
    * @param byte4 - Fourth header byte (auto-increment if undefined)
    * @param description - Description for logging
    * @param quiet - Log the send at debug instead of info (for high-frequency messages)
+   * @param redact - Never log the payload (it carries a credential)
    */
   async sendMessage(
     payload: Record<string, unknown> | string | null = null,
@@ -670,7 +689,8 @@ export class EviqoWebsocketConnection extends EventEmitter {
     byte3 = 0x00,
     byte4: number | undefined = undefined,
     description = '',
-    quiet = false
+    quiet = false,
+    redact = false
   ): Promise<void> {
     if (this.ws === null) {
       logger.error('Error sending, websocket not created');
@@ -691,7 +711,11 @@ export class EviqoWebsocketConnection extends EventEmitter {
       } else {
         logger.info(sendLog);
       }
-      logger.debug(`Outbound hex: ${message.toString('hex')}`);
+      logger.debug(
+        redact
+          ? `Outbound hex: ${message.subarray(0, 4).toString('hex')} + ${message.length - 4} bytes [redacted]`
+          : `Outbound hex: ${message.toString('hex')}`
+      );
       this.ws.send(message);
     } catch (error) {
       logger.error(`Error sending message: ${error}`);
