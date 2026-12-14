@@ -1,6 +1,6 @@
 # Home Assistant Add-on Configuration
-name: Eviqo MQTT
-version: "1.2.1"
+name: Eviqo MQTT (fork)
+version: "1.2.1-fork.1"
 slug: eviqo-mqtt
 description: >-
   Bridges Eviqo EV charger data to MQTT with Home Assistant auto-discovery.
@@ -12,7 +12,7 @@ arch:
   - armv7
   - armhf
 startup: application
-boot: auto
+boot: manual
 services:
   - mqtt:need
 options:
@@ -25,5 +25,4 @@ schema:
   eviqo_password: password
   mqtt_url: str?
   debug: bool?
-image: ghcr.io/tsightler/eviqo-mqtt-{arch}
 init: false
